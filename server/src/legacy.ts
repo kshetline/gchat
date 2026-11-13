@@ -217,7 +217,7 @@ const MARK_AS_DELAYED = 45;
 const MAX_SEND_DELAY = 90;
 
 function normalize(s: string): string {
-  return s.trim().replace(/\s+/g, ' ').replace(/◇/g, '♦').replace(DELAYED_MESSAGE_REGEX, '');
+  return s.trim().replace(/\s+/g, ' ').replace(/[◇◆]/g, '◇').replace(DELAYED_MESSAGE_REGEX, '');
 }
 
 function similar(s1: string, s2: string): boolean {
