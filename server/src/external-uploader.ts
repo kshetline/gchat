@@ -1,33 +1,26 @@
-import * as puppeteer from 'puppeteer';
 import axios, { AxiosInstance } from 'axios';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { randomBytes } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { last, toInt, toNumber } from '@tubular/util';
+import { toInt } from '@tubular/util';
 import express from 'express';
 import { isShuttingDown, reportUploadProgress } from './app.js';
 import { anonymizeProxy, closeAnonymizedProxy } from 'proxy-chain';
-import { extractIp } from './chat-util.js';
 
-const PROXY_UPDATE_INTERVAL = 7200000; // 2 hours
 const UPLOAD_API_FILES_URL = process.env.UPLOAD_API_FILES_URL;
+const UPLOAD_API_DELETE_URL = process.env.UPLOAD_API_DELETE_URL;
+const UPLOAD_API_UPLOAD_URL = process.env.UPLOAD_API_UPLOAD_URL;
 const UPLOAD_API_FOLDER = process.env.UPLOAD_API_FOLDER;
-const UPLOAD_API_MAX_AGE_SECS = toInt(process.env.UPLOAD_API_MAX_AGE_SECS, 259200);
 const UPLOAD_API_MAX_FILES = toInt(process.env.UPLOAD_API_MAX_FILES, 50);
 const UPLOAD_API_MAX_TOTAL_SIZE = toInt(process.env.UPLOAD_API_MAX_TOTAL_SIZE_MB, 1000) * 1024 * 1024;
-const UPLOAD_API_PAGE_SIZE = 100; // API maximum
-const UPLOAD_API_DEFAULT_EXPIRY = 604800; // 1 week (allowed: 0 = never, 3600, 86400, 604800, 2592000)
+const UPLOAD_API_DEFAULT_EXPIRY = 259200;
+const SOCKS5_HOST = process.env.SOCKS5_HOST;
 
 type MFile = Express.Multer.File;
 
-let browser: puppeteer.Browser;
-let page: puppeteer.Page;
 let inInit = false;
 let localProxyUrl: string;
-let lastProxyUpdate = Date.now();
 export let proxyIp: string;
 
 // scheme should be socks5h for Node clients (remote DNS); proxy-chain accepts either.
@@ -36,7 +29,7 @@ function upstreamSocksUrl(scheme = 'socks5'): string {
   const pass = encodeURIComponent(process.env.SOCKS5_PASSWORD ?? '');
   const auth = user ? `${user}:${pass}@` : '';
 
-  return `${scheme}://${auth}${process.env.SOCKS5_HOST}`;
+  return SOCKS5_HOST ? `${scheme}://${auth}${SOCKS5_HOST}` : null;
 }
 
 // Chrome can't authenticate to a SOCKS5 proxy, so proxy-chain provides a local, no-auth
@@ -60,7 +53,7 @@ export async function initExternalUploader(force = false, newProxy = false): Pro
     }, 100);
   });
 
-  if (browser && page && !force) return;
+  if (localProxyUrl && !force) return;
 
   inInit = true;
 
@@ -69,39 +62,17 @@ export async function initExternalUploader(force = false, newProxy = false): Pro
 
   for (let i = 0; i < 3; ++i) {
     try {
-      if (page) await page.close();
-      page = undefined;
-      if (browser) await browser.close();
-      browser = undefined;
-
       if (newProxy)
         await stopLocalProxy();
 
-      localProxyUrl ??= await anonymizeProxy(upstreamSocksUrl());
+      const proxyUrl = upstreamSocksUrl();
 
-      const options: puppeteer.LaunchOptions = {
-        args: [`--proxy-server=${localProxyUrl}`],
-      };
-
-      if (process.env.CHROME_PATH) {
-        options.executablePath = process.env.CHROME_PATH;
-        options.args.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--disable-dev-shm-usage');
-      }
-
-      browser = await puppeteer.launch(options);
-      page = await browser.newPage();
-      await page.goto(process.env.GET_IP_SERVICE);
-      proxyIp = extractIp(await page.content());
-      await page.goto(process.env.EXTERNAL_UPLOADER);
+      localProxyUrl ??= proxyUrl && await anonymizeProxy(proxyUrl);
       console.info('External uploader initialized: ' + proxyIp);
       done = true;
       break;
     }
     catch (e) {
-      try { await page?.close(); } catch {} // eslint-disable-line @stylistic/brace-style
-      page = undefined;
-      try { await browser?.close(); } catch {} // eslint-disable-line @stylistic/brace-style
-      browser = undefined;
       newProxy = true;
       error = (e as any).message || e.toString();
     }
@@ -111,164 +82,6 @@ export async function initExternalUploader(force = false, newProxy = false): Pro
 
   if (!done)
     throw new Error('Failed to initialize external uploader' + (error ? ': ' + error : ''));
-}
-
-export async function getExternalUploadLink(req: express.Request, file: MFile, signal?: AbortSignal): Promise<string> {
-  let uploaderReady = false;
-
-  try {
-    if (Date.now() - lastProxyUpdate > PROXY_UPDATE_INTERVAL) {
-      lastProxyUpdate = Date.now();
-      await initExternalUploader(true, true);
-    }
-    else
-      await initExternalUploader();
-
-    uploaderReady = !!page;
-  }
-  catch {}
-
-  if (!uploaderReady || isShuttingDown())
-    throw new Error('External uploader not available');
-
-  signal?.throwIfAborted();
-
-  const fileBuffer = await readFile(file.path);
-  const CHUNK_SIZE = 1024 * 1024; // 1MB chunks
-
-  await page.reload();
-  const buttons = await page.$$('button.timeSelector');
-  // '72h' is not a proper ID, so selecting for it is a bit of a hack
-  for (const button of buttons) {
-    if ((await page.evaluate(button => button.getAttribute('id'), button)) === '72h') {
-      await button.click();
-      break;
-    }
-  }
-
-  // Initialize accumulator in the browser
-  // @ts-ignore
-  await page.evaluate(() => { (window as any).__fileChunks = []; });
-
-  // Send one chunk at a time to stay well under the CDP JSON size limit
-  for (let i = 0; i < fileBuffer.length; i += CHUNK_SIZE) {
-    signal?.throwIfAborted();
-    const chunk = fileBuffer.subarray(i, i + CHUNK_SIZE).toString('base64');
-    // @ts-ignore
-    await page.evaluate((chunk: string) => { (window as any).__fileChunks.push(chunk); }, chunk);
-  }
-
-  signal?.throwIfAborted();
-
-  // Assemble and dispatch — no large data crosses the CDP boundary here
-  await page.evaluate(
-    ({ filename, mimetype, selector }) => {
-      // @ts-ignore
-      const chunks: string[] = (window as any).__fileChunks;
-      // @ts-ignore
-      delete (window as any).__fileChunks;
-
-      // Decode each base64 chunk separately to avoid creating a giant string
-      const blobParts: Uint8Array[] = chunks.map(chunk => {
-        const binary = atob(chunk);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++)
-          bytes[i] = binary.charCodeAt(i);
-        return bytes;
-      });
-
-      // @ts-ignore
-      const file = new File(blobParts, filename, { type: mimetype });
-      // @ts-ignore
-      const dataTransfer = new DataTransfer();
-      dataTransfer.items.add(file);
-      // @ts-ignore
-      const input = document.querySelector(selector);
-      // @ts-ignore
-      input.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
-    },
-    { filename: file.originalname, mimetype: file.mimetype, selector: '#dropzoneUpload' }
-  );
-
-  let link: string;
-  let error: string;
-  let lastProgress = 0;
-  let lackOfProgress = 0;
-
-  do {
-    try {
-      await page.waitForSelector('div.dz-preview.dz-complete :is(.responseText, .dz-error-message, .dz-progress)',
-        { timeout: 5000, signal });
-    }
-    catch {}
-
-    if (signal?.aborted)
-      break;
-
-    let progress = lastProgress;
-
-    try {
-      const style = await page.$$eval('div.dz-progress > span.dz-upload', el => el.map(x => x.getAttribute('style')));
-      const $ = /width:\s*([.0-9]+)%/.exec(style[0]);
-
-      if ($) {
-        progress = toNumber($[1]);
-        reportUploadProgress(req, progress);
-      }
-    }
-    catch {}
-
-    if (progress === lastProgress)
-      ++lackOfProgress;
-    else {
-      lastProgress = progress;
-      lackOfProgress = 0;
-    }
-
-    try {
-      link = await page.$eval('div.dz-preview.dz-success .responseText span', el => el.innerText);
-    }
-    catch {}
-
-    if (!link) {
-      try {
-        error = await page.$eval('div.dz-preview.dz-complete .dz-error-message', el => el.innerText);
-
-        if (error.startsWith('<'))
-          error = error.replace(/<p>/g, '\n').replace(/<style[^>]*>.*?<\/style>/g, ' ').replace(/<[^>]*>/g, ' ').replace(/ +/g, ' ');
-
-        if (error.length > 252)
-          error = error.substring(0, 252) + '...';
-      }
-      catch {}
-    }
-
-    if (!link && !error) {
-      try {
-        await delay(5000, undefined, { signal });
-      }
-      catch {
-        break;
-      }
-    }
-  } while (!link && !error && lackOfProgress < 8);
-
-  if (!link && signal?.aborted) {
-    // Reloading the page stops the in-browser upload.
-    page.reload().catch(() => {});
-    throw signal.reason;
-  }
-
-  if (!error && !link)
-    error = 'Upload stalled for unknown reason';
-
-  reportUploadProgress(req, 0);
-
-  if (link)
-    return link;
-
-  initExternalUploader(true).catch();
-  throw new Error('External uploader: ' + (error || 'failed to upload file'));
 }
 
 let uploadApi: AxiosInstance;
@@ -293,29 +106,21 @@ function uploadApiHeaders(): Record<string, string> {
 }
 
 interface ApiFile {
-  created_at: string;
+  isDir: boolean;
+  createdAt: string;
   name: string;
   size: number;
-  uuid: string;
+  fileId: string;
 }
 
 async function getUploadApiFiles(signal?: AbortSignal): Promise<ApiFile[]> {
-  const files: ApiFile[] = [];
+  const response = (await getUploadApi().get<{ files?: ApiFile[]; total: number }>(UPLOAD_API_FILES_URL, {
+    headers: uploadApiHeaders(),
+    signal,
+    params: { folder: UPLOAD_API_FOLDER, sort: 'created', order: 'desc' }
+  }))?.data;
 
-  for (let pageNum = 1; ; ++pageNum) {
-    const response = (await getUploadApi().get<{ files?: ApiFile[]; total: number }>(UPLOAD_API_FILES_URL, {
-      headers: uploadApiHeaders(),
-      signal,
-      params: { folder: UPLOAD_API_FOLDER, page: pageNum, per_page: UPLOAD_API_PAGE_SIZE, sort: 'created_at', order: 'desc' }
-    }))?.data;
-
-    response?.files?.forEach(f => files.push(f));
-
-    if (!response || response.files?.length === 0 || files.length >= response.total)
-      break;
-  }
-
-  return files;
+  return response?.files.filter(f => !f.isDir) || [];
 }
 
 async function getUniqueUploadApiFileName(originalName: string, signal?: AbortSignal): Promise<string> {
@@ -346,7 +151,7 @@ export async function getUploadApiUploadLink(req: express.Request, file: MFile, 
     form.append('expiry', expiry.toString());
     form.append('folder', UPLOAD_API_FOLDER);
 
-    const response = await getUploadApi().post(UPLOAD_API_FILES_URL, form, {
+    const response = await getUploadApi().post(UPLOAD_API_UPLOAD_URL, form, {
       headers: uploadApiHeaders(),
       signal,
       maxBodyLength: Infinity,
@@ -378,7 +183,8 @@ export async function getUploadApiUploadLink(req: express.Request, file: MFile, 
 }
 
 async function deleteUploadApiFile(file: ApiFile): Promise<void> {
-  await getUploadApi().delete(UPLOAD_API_FILES_URL + '/' + file.uuid, { headers: uploadApiHeaders() });
+  const url = UPLOAD_API_DELETE_URL.replace('<ID>', file.fileId);
+  await getUploadApi().delete(url, { headers: uploadApiHeaders() });
 }
 
 let doingMaintenance = false;
@@ -390,12 +196,8 @@ async function doApiUploaderFileMaintenance(): Promise<void> {
   doingMaintenance = true;
 
   const files = await getUploadApiFiles();
-  const oldestAllowed = new Date(Date.now() - UPLOAD_API_MAX_AGE_SECS * 1000).toISOString().replace(/\.\d\d\dZ$/, 'Z');
 
   while (files.length > UPLOAD_API_MAX_FILES)
-    await deleteUploadApiFile(files.pop());
-
-  while (last(files)?.created_at < oldestAllowed)
     await deleteUploadApiFile(files.pop());
 
   let totalSize = files.reduce((acc, file) => acc + file.size, 0);

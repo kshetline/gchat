@@ -8,8 +8,8 @@ import { isLegacyBannedIp } from './legacy-admin.js';
 
 export const TIME_WINDOW = 120; // seconds
 
-const ALLOWED_GET_REQUESTS = 80;
-const ALLOWED_REQUESTS = 24;
+const ALLOWED_GET_REQUESTS = 120;
+const ALLOWED_REQUESTS = 32;
 const LOCKOUT_TIME = 900; // 15 minutes
 const LOCKOUT_TIME_GET = 60; // 1 minute
 
@@ -37,10 +37,11 @@ const lockouts: Record<string, number> = {};
 let cachedSpamPattern: RegExp;
 
 async function getSpamPattern(): Promise<RegExp> {
-  if (cachedSpamPattern) return cachedSpamPattern;
+  if (cachedSpamPattern != null) return cachedSpamPattern;
 
   try {
-    cachedSpamPattern = new RegExp(await getKeyValue('spamPattern'));
+    const spamPattern = (await getKeyValue('spamPattern')) || '';
+    cachedSpamPattern = spamPattern && new RegExp(spamPattern);
     setTimeout(() => cachedSpamPattern = null, 10000);
 
     return cachedSpamPattern;

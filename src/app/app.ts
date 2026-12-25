@@ -521,6 +521,11 @@ export class App implements OnInit {
       this.tripCode.set(this.prefs.tripCode);
     }
 
+    if (this.prefs.tripCode.startsWith('#')) {
+      this.prefs.tripCode = this.prefs.tripCode.substring(1);
+      this.tripCode.set(this.prefs.tripCode);
+    }
+
     const params = { ...this.prefs, framed: this.framed };
 
     this.httpClient.post<boolean>('/api/enter', {}, { params }).subscribe({

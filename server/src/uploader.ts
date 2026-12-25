@@ -8,7 +8,7 @@ import { HtmlParser  } from 'fortissimo-html';
 import { sleep, toBoolean, toInt } from '@tubular/util';
 import { allowedExtensions, allowedTypes, MB } from './shared-types.js';
 import * as puppeteer from 'puppeteer';
-import { getExternalUploadLink, getUploadApiUploadLink } from './external-uploader.js';
+import { getUploadApiUploadLink } from './external-uploader.js';
 
 type MFile = Express.Multer.File;
 
@@ -87,8 +87,7 @@ export async function uploadSingle(req: express.Request, res: express.Response):
   if (external) {
     const controller = new AbortController();
     // noinspection ES6MissingAwait
-    const uploads = [getUploadApiUploadLink(req, file, controller.signal),
-                     getExternalUploadLink(req, file, controller.signal)];
+    const uploads = [getUploadApiUploadLink(req, file, controller.signal)];
 
     // Runs in the background without holding up the return below. The canceled uploader may still
     // be reading the file for a moment after the first link comes back, so wait for it to stop.

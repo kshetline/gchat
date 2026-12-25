@@ -41,7 +41,7 @@
                 <i class="fa-solid fa-pencil" (click)="editMessage(message)"></i>
               }
               @else {
-                <i class="fa-solid fa-quote-left" (click)="quoteMessage(message)"></i>
+                <i class="fa-solid fa-quote-left" (click)="quoteMessage(message, $event)"></i>
               }
 
               @if (message.isMe || isAdmin()) {

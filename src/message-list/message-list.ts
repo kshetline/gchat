@@ -12,6 +12,8 @@ const matchEmojiish = /^[☀☁☎☝☺♈♉♊♋♌♍♎♏♐♑♒♓♠�
 const matchDarkEmoji = /^♠️|♣️|➿|⚫️|⬛️|👣|◾️|◼️|🕶|🖤|🦾|️🦇|🌚|🌑|🎱|🕋/u;
 const QUOTE_MARKER = '\u00A0◀︎ ';
 const QUOTE_MARKER_PATTERN = /\u00A0[◀︎◁◂⏴] /;
+const LAST_QUOTE_MARKER_PATTERN = /.*([ \xA0][◀︎◁◂⏴] )/;
+const LEGACY_LAST_QUOTE_MARKER_PATTERN = /.*( < )/;
 const QUOTE_NAME_PATTERN = /<u>([^>]+)<\/u>:/;
 
 export interface DeleteEvent {
@@ -266,11 +268,17 @@ export class MessageList implements OnInit {
     return document.body.classList.contains('theme-li1999') || getLuminance(this.getBackground(message)) > 127;
   }
 
-  protected quoteMessage(message: Message): void {
+  protected quoteMessage(message: Message, evt: MouseEvent): void {
     let quote = htmlUnescape(message.html.replace(/<.+?>/g, '')).replace(/\s+/g, ' ');
 
-    if (this.lastSelectedText && quote.includes(this.lastSelectedText))
+    if (this.lastSelectedText && quote.includes(this.lastSelectedText.replace(/◀︎/g, '◁').replace(/\xA0/g, ' ')))
       quote = this.lastSelectedText;
+    else if (!evt.shiftKey) {
+      let $ = quote.match(LAST_QUOTE_MARKER_PATTERN) || quote.match(LEGACY_LAST_QUOTE_MARKER_PATTERN);
+
+      if ($)
+        quote = quote.substring($[0].length);
+    }
 
     this.messageEntry().insertQuote(message.name, quote.trim());
   }

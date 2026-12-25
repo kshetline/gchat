@@ -81,6 +81,7 @@ const proxyHidden = toBoolean(process.env.CHAT_PROXY_HIDDEN);
 const proxyName = process.env.CHAT_PROXY || 'CHAT②';
 const adminName = process.env.CHAT_ADMIN_NAME;
 const adminTrip = process.env.CHAT_ADMIN_TRIP;
+const adminList = process.env.CHAT_ADMIN_LIST?.split('<%%>').map(admin => admin.split('<%>'));
 const typingStatus = {} as TypingStatus;
 const config: Config = {
   apiUploaderName: unescapeUnicode(process.env.API_UPLOADER_NAME || 'API Uploader'),
@@ -109,6 +110,11 @@ let lastMessages: Message[] = null;
 let monitorTimeout: NodeJS.Timeout;
 
 let serverIp: string;
+
+function isAnAdmin(name: string, trip: string): boolean {
+  return (adminName && adminTrip && name === adminName && trip === adminTrip) ||
+    adminList?.some(admin => admin[0] === name && admin[1] === trip);
+}
 
 async function getServerIp(): Promise<string> {
   if (!serverIp)
@@ -307,7 +313,7 @@ async function participantCheck(req: express.Request, forceInChat = false, nameO
 
   if (session) {
     let changed = false;
-    const isAdmin = (name === adminName && tripCode === adminTrip);
+    const isAdmin = isAnAdmin(name, tripCode);
 
     if (session.isAdmin !== isAdmin) {
       session.isAdmin = isAdmin;
@@ -614,7 +620,7 @@ function hasChatOpen(name: string, dmId: number): boolean {
       html: convertBBCodeToHtml(row.message),
       isMe: row.name === name && (row.session_id === getToken(req) || row.ip === session?.ip ||
         (row.trip && (row.trip === q.tripCode || row.trip === tripCode))),
-      ip: session?.isAdmin ? row.ip : undefined,
+      ip: row.ip,
       msgId: row.id,
       name: row.name,
       origTime: row.time,
@@ -622,11 +628,8 @@ function hasChatOpen(name: string, dmId: number): boolean {
       style: row.style,
       time: row.synced_time,
       trip: row.remote ? row.trip : tripcode(row.trip),
-      wt: session?.isAdmin ? row.wt : undefined,
+      wt: row.wt,
     } as Message));
-
-    if (!session?.isAdmin)
-      messages.forEach(m => !m.ip && delete m.ip);
 
     const force = toBoolean(req.query.force);
     let participant = await getNamedParticipantRecord(name);
@@ -793,6 +796,11 @@ function hasChatOpen(name: string, dmId: number): boolean {
     if (maxMessages < MAX_CLIENT_MESSAGES)
       messages = messages.slice(-maxMessages);
 
+    if (!session?.isAdmin) {
+      messages = clone(messages);
+      messages.forEach(m => { if (m) { delete m.ip; delete m.wt; } });
+    }
+
     res.json({
       messages,
       deleteCount,
@@ -923,7 +931,7 @@ function hasChatOpen(name: string, dmId: number): boolean {
     if (!(session as any).temp)
       await updateDbSession(token);
 
-    res.json(name === adminName && tripCode === adminTrip);
+    res.json(isAnAdmin(name, tripCode));
   });
 
   app.post('/api/leave', async (req, res) => {
@@ -1326,6 +1334,7 @@ function hasChatOpen(name: string, dmId: number): boolean {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.on('SIGUSR2', shutdown);
+  process.on('uncaughtException', err => console.error(`${timeStamp()} -- Uncaught exception:`, err));
   process.on('unhandledRejection', err => console.error(`${timeStamp()} -- Unhandled rejection:`, err));
 
   function shutdown(signal?: string): void {

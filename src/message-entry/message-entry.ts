@@ -240,7 +240,7 @@ export class MessageEntry implements OnInit {
   protected kaomojiPosition = signal({ top: '0', left: '0' });
   protected lastSelectedFiles: File[];
   protected lengthWarning = signal(-1);
-  protected maxExtFileSizeInMb = signal(200);
+  protected maxExtFileSizeInMb = signal(500);
   protected maxFileSizeInMb = signal(15000);
   protected panelToggle = signal(false);
   protected pickerPosition = signal({ top: '0', left: '0' });
